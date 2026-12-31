@@ -1,0 +1,96 @@
+
+name: Compilar Modo Mesa
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 40
+
+    steps:
+      - name: Baixar arquivos
+        uses: actions/checkout@v4
+
+      - name: Extrair projeto
+        run: |
+          set -euo pipefail
+          ZIP=$(find . -maxdepth 2 -iname 'ModoMesa-iOS-1.4-CloudBuild*.zip' -print -quit)
+
+          if [ -z "$ZIP" ]; then
+            echo "ZIP do Modo Mesa não encontrado"
+            exit 1
+          fi
+
+          mkdir -p projeto build
+          unzip -q "$ZIP" -d projeto
+
+          PROJECT=$(find projeto -type d -name "ModoMesa.xcodeproj" -print -quit)
+
+          if [ -z "$PROJECT" ]; then
+            echo "Projeto Xcode não encontrado"
+            exit 1
+          fi
+
+          echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
+          echo "Projeto encontrado: $PROJECT"
+
+      - name: Verificar Xcode
+        run: |
+          xcodebuild -version
+          xcodebuild -list -project "$PROJECT"
+
+      - name: Compilar Modo Mesa
+        run: |
+          set -o pipefail
+          mkdir -p build
+
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme ModoMesa \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$PWD/build/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY='' \
+            build 2>&1 | tee build/xcodebuild.log
+
+      - name: Criar IPA
+        run: |
+          set -euo pipefail
+
+          APP=$(find build/DerivedData/Build/Products \
+            -type d -name "ModoMesa.app" -print -quit)
+
+          if [ -z "$APP" ]; then
+            echo "Aplicativo não foi gerado"
+            exit 1
+          fi
+
+          mkdir -p build/Payload
+          ditto "$APP" build/Payload/ModoMesa.app
+
+          cd build
+          zip -qry ModoMesa-unsigned.ipa Payload
+
+          test -s ModoMesa-unsigned.ipa
+
+      - name: Disponibilizar arquivos
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ModoMesa-Build
+          path: |
+            build/ModoMesa-unsigned.ipa
+            build/xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 7
