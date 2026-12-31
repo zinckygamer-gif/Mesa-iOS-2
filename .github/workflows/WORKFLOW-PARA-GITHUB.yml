@@ -1,0 +1,135 @@
+name: Modo Mesa 2.2 — Build iOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: modomesa-ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Validar e compilar Modo Mesa
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - name: Baixar repositório
+        uses: actions/checkout@v4
+
+      - name: Conferir ZIP e localizar projeto
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP="ModoMesa-iOS-2.2.zip"
+          test -s "$ZIP" || {
+            echo "::error::Envie $ZIP para a raiz do repositório."
+            find . -maxdepth 2 -type f -iname '*.zip' -print
+            exit 1
+          }
+          mkdir -p "$GITHUB_WORKSPACE/source" "$GITHUB_WORKSPACE/build"
+          unzip -t "$ZIP"
+          unzip -q "$ZIP" -d "$GITHUB_WORKSPACE/source"
+          PROJECT=$(find "$GITHUB_WORKSPACE/source" -type d -name ModoMesa.xcodeproj -print -quit)
+          test -n "$PROJECT" || {
+            echo "::error::ModoMesa.xcodeproj não foi encontrado no ZIP."
+            find "$GITHUB_WORKSPACE/source" -maxdepth 5 -type d -print
+            exit 1
+          }
+          ROOT="$(dirname "$PROJECT")"
+          test -f "$ROOT/ModoMesa.xcodeproj/xcshareddata/xcschemes/ModoMesa.xcscheme"
+          test -f "$ROOT/Sources/ModoMesaApp.swift"
+          test -f "$ROOT/Scripts/validate.sh"
+          echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
+          echo "SOURCE_ROOT=$ROOT" >> "$GITHUB_ENV"
+          xcodebuild -version
+          xcodebuild -version | grep -q 'Xcode 27' || {
+            echo "::error::O runner não iniciou com Xcode 27."
+            exit 1
+          }
+          xcodebuild -list -project "$PROJECT"
+
+      - name: Executar 140 contratos, parser e testes comportamentais
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$SOURCE_ROOT"
+          bash Scripts/validate.sh
+
+      - name: Análise estática Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/build"
+          set +e
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme ModoMesa \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            analyze 2>&1 | tee "$GITHUB_WORKSPACE/build/xcode-analyze.log"
+          RESULT=${PIPESTATUS[0]}
+          set -e
+          if [ "$RESULT" -ne 0 ]; then
+            echo "::error::A análise estática do Xcode falhou."
+            exit "$RESULT"
+          fi
+
+      - name: Compilar para iPhone (sem assinatura)
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +e
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme ModoMesa \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$GITHUB_WORKSPACE/build/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee "$GITHUB_WORKSPACE/build/xcodebuild.log"
+          RESULT=${PIPESTATUS[0]}
+          set -e
+          if [ "$RESULT" -ne 0 ]; then
+            echo "::error::A compilação iOS falhou. Veja o primeiro erro Swift no log."
+            exit "$RESULT"
+          fi
+
+      - name: Validar produto e empacotar IPA não assinado
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP=$(find "$GITHUB_WORKSPACE/build/DerivedData/Build/Products" -type d -name ModoMesa.app -print -quit)
+          test -n "$APP" || { echo "::error::ModoMesa.app não foi gerado."; exit 1; }
+          test -s "$APP/Info.plist"
+          plutil -lint "$APP/Info.plist"
+          EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
+          test -x "$APP/$EXECUTABLE" || { echo "::error::Executável do app ausente ou sem permissão."; exit 1; }
+          test "$BUNDLE_ID" = "br.com.modomesa.app" || { echo "::error::Bundle ID inesperado: $BUNDLE_ID"; exit 1; }
+          mkdir -p "$GITHUB_WORKSPACE/build/Payload"
+          ditto "$APP" "$GITHUB_WORKSPACE/build/Payload/ModoMesa.app"
+          (cd "$GITHUB_WORKSPACE/build" && /usr/bin/zip -qry ModoMesa-unsigned.ipa Payload)
+          test -s "$GITHUB_WORKSPACE/build/ModoMesa-unsigned.ipa"
+          unzip -t "$GITHUB_WORKSPACE/build/ModoMesa-unsigned.ipa"
+
+      - name: Guardar logs e IPA
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ModoMesa-2.2-Build
+          path: |
+            build/ModoMesa-unsigned.ipa
+            build/xcodebuild.log
+            build/xcode-analyze.log
+          if-no-files-found: warn
+          retention-days: 7
