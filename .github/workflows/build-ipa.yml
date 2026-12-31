@@ -13,8 +13,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  preflight:
+    name: Pré-teste Linux (ZIP, Swift e contratos)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Baixar repositório
+        uses: actions/checkout@v4
+
+      - name: Preparar Swift para validação independente do Mac
+        uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.2.1"
+
+      - name: Extrair e validar o pacote original
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP="ModoMesa-iOS-2.2.zip"
+          test -s "$ZIP" || { echo "::error::Arquivo $ZIP ausente na raiz."; exit 1; }
+          unzip -t "$ZIP"
+          mkdir -p "$GITHUB_WORKSPACE/source"
+          unzip -q "$ZIP" -d "$GITHUB_WORKSPACE/source"
+          PROJECT=$(find "$GITHUB_WORKSPACE/source" -type d -name ModoMesa.xcodeproj -print -quit)
+          test -n "$PROJECT" || { echo "::error::ModoMesa.xcodeproj não encontrado."; exit 1; }
+          ROOT="$(dirname "$PROJECT")"
+          test -f "$ROOT/Sources/ModoMesaApp.swift"
+          test -f "$ROOT/Scripts/validate.sh"
+          cd "$ROOT"
+          swift --version
+          bash -n Scripts/validate.sh
+          bash Scripts/validate.sh 2>&1 | tee "$GITHUB_WORKSPACE/preflight.log"
+
+      - name: Publicar resultado do pré-teste
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ModoMesa-Preflight
+          path: preflight.log
+          if-no-files-found: warn
+          retention-days: 7
+
   build:
-    name: Validar e compilar Modo Mesa
+    name: Análise Xcode e IPA para iPhone
+    needs: preflight
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
@@ -52,7 +94,7 @@ jobs:
           }
           xcodebuild -list -project "$PROJECT"
 
-      - name: Validar estrutura, Swift e testes comportamentais
+      - name: Repetir validação no Mac
         shell: bash
         run: |
           set -euo pipefail
