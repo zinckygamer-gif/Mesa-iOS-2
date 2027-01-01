@@ -8,9 +8,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: modomesa-ios-build-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   preflight:
