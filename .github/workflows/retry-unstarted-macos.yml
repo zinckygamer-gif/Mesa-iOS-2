@@ -1,0 +1,54 @@
+name: Recuperar runner macOS não atribuído
+
+on:
+  workflow_run:
+    workflows: ["Modo Mesa 2.2 — Build iOS"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry-unstarted-macos:
+    name: Repetir somente job Mac sem runner
+    if: >-
+      github.event.workflow_run.workflow_id == 476048625 &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.run_attempt < 10 &&
+      github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Identificar cancelamento por falta de runner
+        id: detect
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          JOB_ID="$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name == "Análise Xcode e IPA para iPhone" and .conclusion == "cancelled" and ((.steps // []) | length == 0)) | .id' \
+            | head -n 1)"
+          if [[ -z "${JOB_ID}" ]]; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+            echo "Nenhum cancelamento de aquisição do runner foi detectado. Nenhuma repetição será feita."
+            exit 0
+          fi
+          echo "retry=true" >> "$GITHUB_OUTPUT"
+          echo "job_id=${JOB_ID}" >> "$GITHUB_OUTPUT"
+          echo "Detectado job Mac cancelado antes de executar etapas: ${JOB_ID}"
+
+      - name: Repetir somente o job Mac
+        if: steps.detect.outputs.retry == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          JOB_ID: ${{ steps.detect.outputs.job_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --method POST "repos/${GH_REPO}/actions/jobs/${JOB_ID}/rerun"
+          echo "Pedido de repetição enviado para o job ${JOB_ID}."
